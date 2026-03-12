@@ -29,7 +29,7 @@ from PIL import Image
 # import psutil  # 确保已安装 psutil 库: pip install psutil
 
 USEDELAYTIME = True
-# USEDELAYTIME = False
+USEDELAYTIME = False
 
 useworkday = True
 # useworkday = False
@@ -352,38 +352,43 @@ def perform_clock_in(device_id=None):
     return True
 
 # 主函数
-def main(morning_base, evening_base):
+def main(morning_base, evening_base, run_now=False):
     now = datetime.now()
 
-    # 检查是否为工作日（星期一到星期五）
-    if now.weekday() >= 5 and useworkday:
-        log("Today is not a weekday. Exiting.")
-        print(">>>Today is not a weekday. Exiting.")
-        return
+    if run_now:
+        log("Script started with --now, running clock-in immediately")
+        print(">>>Script started with --now, running clock-in immediately")
+    else:
+        # 检查是否为工作日（星期一到星期五）
+        if now.weekday() >= 5 and useworkday:
+            log("Today is not a weekday. Exiting.")
+            print(">>>Today is not a weekday. Exiting.")
+            return
 
-    log("Script started")
-    print(">>>Script started")
+        log("Script started")
+        print(">>>Script started")
 
-    # 生成上午随机时间，范围在基准时间的前后10分钟之间
-    morning_time = get_random_time(morning_base, (-2, 2), 59)
-    log(f"Morning time scheduled at {morning_time}")
-    print(f"Morning time scheduled at {morning_time}")
+        # 生成上午随机时间，范围在基准时间的前后10分钟之间
+        morning_time = get_random_time(morning_base, (-2, 2), 59)
+        log(f"Morning time scheduled at {morning_time}")
+        print(f"Morning time scheduled at {morning_time}")
 
-    # 生成下午随机时间，范围在基准时间的前后10分钟之间
-    evening_time = get_random_time(evening_base, (-2, 2), None)
-    log(f"Evening time scheduled at {evening_time}")
-    print(f"Evening time scheduled at {evening_time}")
+        # 生成下午随机时间，范围在基准时间的前后10分钟之间
+        evening_time = get_random_time(evening_base, (-2, 2), None)
+        log(f"Evening time scheduled at {evening_time}")
+        print(f"Evening time scheduled at {evening_time}")
 
-    if USEDELAYTIME:
-        if now < morning_time:
-            log(f"Waiting until {morning_time}")
-            time.sleep((morning_time - now).total_seconds())
-        elif now < evening_time:
-            log(f"Waiting until {evening_time}")
-            time.sleep((evening_time - now).total_seconds())
-        else:
-            log("Current time is outside scheduled range")
-            # return
+        if USEDELAYTIME:
+            if now < morning_time:
+                log(f"Waiting until {morning_time}")
+                time.sleep((morning_time - now).total_seconds())
+            elif now < evening_time:
+                log(f"Waiting until {evening_time}")
+                time.sleep((evening_time - now).total_seconds())
+            else:
+                log("Current time is outside scheduled range")
+                # return
+
 
     # 优先尝试 WiFi 连接
     log("尝试通过 WiFi 连接设备...")
@@ -431,6 +436,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Run DingDing automation script with specified base times.')
     parser.add_argument('--morning', type=str, help='Base time for morning in HH:MM format')
     parser.add_argument('--evening', type=str, help='Base time for evening in HH:MM format')
+    parser.add_argument('--now', action='store_true', help='Run clock-in immediately')
     args = parser.parse_args()
 
     # 设置默认基准时间
@@ -446,4 +452,4 @@ if __name__ == "__main__":
         # 默认下午基准时间为 17:45
         evening_base = datetime.now().replace(hour=17, minute=40, second=0, microsecond=0)
 
-    main(morning_base, evening_base)
+    main(morning_base, evening_base, run_now=args.now)
