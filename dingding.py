@@ -29,7 +29,7 @@ from PIL import Image
 # import psutil  # 确保已安装 psutil 库: pip install psutil
 
 USEDELAYTIME = True
-USEDELAYTIME = False
+# USEDELAYTIME = False
 
 useworkday = True
 # useworkday = False
