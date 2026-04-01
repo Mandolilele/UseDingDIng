@@ -74,3 +74,4 @@ htmlcov/
 .mypy_cache/
 .dmypy.json
 dmypy.json
+__pycache__/dingding.cpython-311.pyc
