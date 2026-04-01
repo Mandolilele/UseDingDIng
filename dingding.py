@@ -17,11 +17,13 @@ v1.1 加入了截屏确认发送邮件确认功能.还有防止程序反复被�
 lee chuan
 '''
 import os
+import sys
 import time
 import random
 import argparse
 import subprocess
 from datetime import datetime, timedelta
+from pathlib import Path
 import smtplib
 from email.message import EmailMessage
 import pytesseract
@@ -64,10 +66,56 @@ EMAIL_FROM = '2955004@qq.com'
 EMAIL_TO = 'lichuan@cdcim.cn'
 EMAIL_SUBJECT = 'DingDing Screenshot Result'
 
+BASE_DIR = Path(__file__).resolve().parent
+LOG_FILE = BASE_DIR / "dingdingclicker.log"
+LEGACY_LOG_FILE = BASE_DIR / "dingdingpylog.log"
+SCREENSHOT_DIR = BASE_DIR / "screenshot"
+LOG_RETENTION_DAYS = 30
+SCREENSHOT_RETENTION_DAYS = 14
+LOG_MAX_BYTES = 5 * 1024 * 1024
+
+
+def append_log_line(message):
+    with open(LOG_FILE, "a", encoding="utf-8") as log_file:
+        log_file.write(f"{datetime.now().isoformat(sep=' ', timespec='seconds')}: {message}\n")
+
+
 # 日志记录函数
 def log(message):
-    with open("/Users/mandoli/code/09DD/dingdingpylog.log", "a") as log_file:
-        log_file.write(f"{datetime.now()}: {message}\n")
+    append_log_line(message)
+
+
+def console(message):
+    if sys.stdout and sys.stdout.isatty():
+        print(message)
+
+
+def cleanup_old_artifacts():
+    SCREENSHOT_DIR.mkdir(exist_ok=True)
+
+    if LEGACY_LOG_FILE.exists() and LEGACY_LOG_FILE != LOG_FILE:
+        legacy_content = LEGACY_LOG_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        if legacy_content:
+            append_log_line("Merged legacy log file: dingdingpylog.log")
+            with open(LOG_FILE, "a", encoding="utf-8") as log_file:
+                log_file.write(legacy_content)
+                if not legacy_content.endswith("\n"):
+                    log_file.write("\n")
+        LEGACY_LOG_FILE.unlink()
+
+    if LOG_FILE.exists() and LOG_FILE.stat().st_size > LOG_MAX_BYTES:
+        archive_name = f"{LOG_FILE.stem}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{LOG_FILE.suffix}"
+        LOG_FILE.rename(LOG_FILE.with_name(archive_name))
+
+    cutoff = time.time() - LOG_RETENTION_DAYS * 86400
+    for old_log in BASE_DIR.glob(f"{LOG_FILE.stem}_*{LOG_FILE.suffix}"):
+        if old_log.is_file() and old_log.stat().st_mtime < cutoff:
+            old_log.unlink()
+
+    screenshot_cutoff = time.time() - SCREENSHOT_RETENTION_DAYS * 86400
+    for screenshot in SCREENSHOT_DIR.glob("*.png"):
+        if screenshot.is_file() and screenshot.stat().st_mtime < screenshot_cutoff:
+            screenshot.unlink()
 
 # 检查是否已有相同的脚本在运行
 def is_already_running():
@@ -80,7 +128,7 @@ def is_already_running():
 # 解锁屏幕
 def unlock_screen(device_id=None):
     log("Unlocking screen")
-    print(">>>Unlocking screen")
+    console(">>>Unlocking screen")
     # 唤醒屏幕
     device_option = f"-s {device_id} " if device_id else ""
     result = os.system(f"{ADB_PATH} {device_option}shell input keyevent KEYCODE_WAKEUP")
@@ -94,7 +142,7 @@ def unlock_screen(device_id=None):
 # 启动钉钉应用
 def launch_dingding(device_id=None):
     log(f"Launching DingDing")
-    print(">>>Launching DingDing")
+    console(">>>Launching DingDing")
     device_option = f"-s {device_id} " if device_id else ""
     result = os.system(f"{ADB_PATH} {device_option}shell monkey -p {DINGDING_PACKAGE} -c android.intent.category.LAUNCHER 1")
     log(f"Launch result: {result}")
@@ -105,7 +153,7 @@ def click_coordinates(cor1, device_id=None):
     device_option = f"-s {device_id} " if device_id else ""
     for x, y in cor1:
         log(f"Clicking coordinates ({x}, {y})")
-        print(f">>>Clicking coordinates ({x}, {y})")
+        console(f">>>Clicking coordinates ({x}, {y})")
         result = os.system(f"{ADB_PATH} {device_option}shell input tap {x} {y}")
         log(f"Click result: {result}")
         time.sleep(15)  # 等待n秒以避免操作太快
@@ -113,15 +161,15 @@ def click_coordinates(cor1, device_id=None):
 # 截图
 def take_screenshot(device_id=None):
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    screenshot_path = f"/Users/mandoli/code/09DD/screenshot/screenshot_{timestamp}.png"
+    screenshot_path = SCREENSHOT_DIR / f"screenshot_{timestamp}.png"
     log(f"Taking screenshot: {screenshot_path}")
-    print(f">>>Taking screenshot: {screenshot_path}")
+    console(f">>>Taking screenshot: {screenshot_path}")
     device_option = f"-s {device_id} " if device_id else ""
     result = os.system(f"{ADB_PATH} {device_option}shell screencap -p /sdcard/screenshot.png")
     log(f"Screencap result: {result}")
     result = os.system(f"{ADB_PATH} {device_option}pull /sdcard/screenshot.png {screenshot_path}")
     log(f"Pull result: {result}")
-    return screenshot_path
+    return str(screenshot_path)
 
 def check_success_in_screenshot(image_path):
     """检查截图中是否包含'打卡成功'字样"""
@@ -131,11 +179,11 @@ def check_success_in_screenshot(image_path):
         image = Image.open(image_path)
         text = pytesseract.image_to_string(image, lang='chi_sim')
         log(f"OCR识别结果: {text}")
-        print(f">>>OCR识别结果: {text}")
+        console(f">>>OCR识别结果: {text}")
         return "功" in text
     except Exception as e:
         log(f"OCR识别失败: {e}")
-        print(f">>>OCR识别失败: {e}")
+        console(f">>>OCR识别失败: {e}")
         return False
 
 # 发送邮件
@@ -143,7 +191,7 @@ def send_email_with_screenshot(screenshot_path, mailtext):
     msg = EmailMessage()
     msg['From'] = EMAIL_FROM
     msg['To'] = EMAIL_TO
-    print("mailtext:"+mailtext)
+    console("mailtext:" + mailtext)
     if "功" in mailtext:  # 打卡成功
         msg['Subject'] = "DDDone"
         msg.set_content(mailtext)
@@ -166,25 +214,25 @@ def send_email_with_screenshot(screenshot_path, mailtext):
             server.send_message(msg)
     except Exception as e:
         log(f"Failed to send email: {e}")
-        print(f">>>Failed to send email: {e}")
+        console(f">>>Failed to send email: {e}")
     else:
         log("Email sent successfully")
-        print(">>>Email sent")
+        console(">>>Email sent")
 
 # 杀掉钉钉应用
 def kill_dingding(device_id=None):
     log(f"Killing DingDing")
-    print(">>>Killing DingDing")
+    console(">>>Killing DingDing")
     device_option = f"-s {device_id} " if device_id else ""
     result = os.system(f"{ADB_PATH} {device_option}shell am force-stop {DINGDING_PACKAGE}")
     log(f"Kill result: {result}")
-    print(f">>>Killed result: {result}")
+    console(f">>>Killed result: {result}")
     return result
 
 # 熄灭屏幕
 def turn_off_screen(device_id=None):
     log(f"Turning off screen at {datetime.now()}")
-    print(">>>Turning off screen")
+    console(">>>Turning off screen")
     device_option = f"-s {device_id} " if device_id else ""
     result = os.system(f"{ADB_PATH} {device_option}shell input keyevent KEYCODE_POWER")
     log(f"Screen off result: {result}")
@@ -202,7 +250,7 @@ def get_random_time(base_time, minute_range, exclude_minute):
 def test_usb_connection():
     """测试 USB 连接"""
     log("测试 USB 连接...")
-    print(">>>测试 USB 连接...")
+    console(">>>测试 USB 连接...")
     
     # 列出已连接的设备
     result = subprocess.run([ADB_PATH, "devices"], capture_output=True, text=True)
@@ -218,18 +266,18 @@ def test_usb_connection():
     
     if usb_device:
         log(f"USB 连接成功！设备ID: {usb_device}")
-        print(f">>>USB 连接成功！设备ID: {usb_device}")
+        console(f">>>USB 连接成功！设备ID: {usb_device}")
         return usb_device  # 返回设备ID而不是布尔值
     else:
         log("USB 连接失败或未检测到USB设备")
-        print(">>>USB 连接失败或未检测到USB设备")
+        console(">>>USB 连接失败或未检测到USB设备")
         return None  # 返回None表示没有找到USB设备
 
 # 测试 WiFi 连接
 def test_wifi_connection():
     """测试 WiFi 连接"""
     log("测试 WiFi 连接...")
-    print(">>>测试 WiFi 连接...")
+    console(">>>测试 WiFi 连接...")
     
     # 断开所有连接
     os.system(f"{ADB_PATH} disconnect")
@@ -237,7 +285,7 @@ def test_wifi_connection():
     # 尝试通过 WiFi 连接
     result = subprocess.run([ADB_PATH, "connect", device_ip], capture_output=True, text=True)
     log(f"WiFi 连接结果: {result.stdout}")
-    print(f">>>WiFi 连接结果: {result.stdout}")
+    console(f">>>WiFi 连接结果: {result.stdout}")
     
     if "connected to" in result.stdout or "already connected" in result.stdout:
         # 确认设备已连接
@@ -245,15 +293,15 @@ def test_wifi_connection():
         devices_result = subprocess.run([ADB_PATH, "devices"], capture_output=True, text=True)
         if device_ip in devices_result.stdout:
             log(f"WiFi 连接成功！设备ID: {device_ip}")
-            print(f">>>WiFi 连接成功！设备ID: {device_ip}")
+            console(f">>>WiFi 连接成功！设备ID: {device_ip}")
             return device_ip  # 返回设备ID
         else:
             log("WiFi 设备连接成功但未在设备列表中找到")
-            print(">>>WiFi 设备连接成功但未在设备列表中找到")
+            console(">>>WiFi 设备连接成功但未在设备列表中找到")
             return None
     else:
         log("WiFi 连接失败，尝试通过 USB 设备补救...")
-        print(">>>WiFi 连接失败，尝试通过 USB 设备补救...")
+        console(">>>WiFi 连接失败，尝试通过 USB 设备补救...")
         
         # 检查是否有 USB 设备连接
         usb_device = None
@@ -266,37 +314,37 @@ def test_wifi_connection():
         
         if usb_device:
             log(f"发现 USB 设备: {usb_device}，正在启用 TCP/IP 模式...")
-            print(f">>>发现 USB 设备: {usb_device}，正在启用 TCP/IP 模式...")
+            console(f">>>发现 USB 设备: {usb_device}，正在启用 TCP/IP 模式...")
             tcpip_result = subprocess.run([ADB_PATH, "-s", usb_device, "tcpip", "5555"], capture_output=True, text=True)
             log(f"TCP/IP 模式启用结果: {tcpip_result.stdout}")
-            print(f">>>TCP/IP 模式启用结果: {tcpip_result.stdout}")
+            console(f">>>TCP/IP 模式启用结果: {tcpip_result.stdout}")
             time.sleep(2)  # 等待 TCP/IP 模式启用完成
             
             # 再次尝试 WiFi 连接
             log("再次尝试 WiFi 连接...")
-            print(">>>再次尝试 WiFi 连接...")
+            console(">>>再次尝试 WiFi 连接...")
             result = subprocess.run([ADB_PATH, "connect", device_ip], capture_output=True, text=True)
             log(f"第二次 WiFi 连接结果: {result.stdout}")
-            print(f">>>第二次 WiFi 连接结果: {result.stdout}")
+            console(f">>>第二次 WiFi 连接结果: {result.stdout}")
             
             if "connected to" in result.stdout or "already connected" in result.stdout:
                 time.sleep(1)  # 等待连接稳定
                 devices_result = subprocess.run([ADB_PATH, "devices"], capture_output=True, text=True)
                 if device_ip in devices_result.stdout:
                     log(f"补救成功！WiFi 连接成功！设备ID: {device_ip}")
-                    print(f">>>补救成功！WiFi 连接成功！设备ID: {device_ip}")
+                    console(f">>>补救成功！WiFi 连接成功！设备ID: {device_ip}")
                     return device_ip
                 else:
                     log("补救后 WiFi 连接成功但未在设备列表中找到")
-                    print(">>>补救后 WiFi 连接成功但未在设备列表中找到")
+                    console(">>>补救后 WiFi 连接成功但未在设备列表中找到")
                     return None
             else:
                 log("补救后 WiFi 连接仍然失败")
-                print(">>>补救后 WiFi 连接仍然失败")
+                console(">>>补救后 WiFi 连接仍然失败")
                 return None
         else:
             log("未发现 USB 设备，无法补救")
-            print(">>>未发现 USB 设备，无法补救")
+            console(">>>未发现 USB 设备，无法补救")
             return None
 
 # 执行打卡流程
@@ -322,11 +370,11 @@ def perform_clock_in(device_id=None):
         if check_success_in_screenshot(screenshot_path):
             mailtext = f"打卡成功 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
             log("打卡成功确认")
-            print(">>>打卡成功确认")
+            console(">>>打卡成功确认")
             break
         else:
             log(f"未检测到打卡成功，重试中 ({retry + 1}/{max_retries})")
-            print(f">>>未检测到打卡成功，重试中 ({retry + 1}/{max_retries})")
+            console(f">>>未检测到打卡成功，重试中 ({retry + 1}/{max_retries})")
             if retry < max_retries - 1:
                 # 重新执行打卡流程
                 kill_dingding(device_id)
@@ -357,26 +405,26 @@ def main(morning_base, evening_base, run_now=False):
 
     if run_now:
         log("Script started with --now, running clock-in immediately")
-        print(">>>Script started with --now, running clock-in immediately")
+        console(">>>Script started with --now, running clock-in immediately")
     else:
         # 检查是否为工作日（星期一到星期五）
         if now.weekday() >= 5 and useworkday:
             log("Today is not a weekday. Exiting.")
-            print(">>>Today is not a weekday. Exiting.")
+            console(">>>Today is not a weekday. Exiting.")
             return
 
         log("Script started")
-        print(">>>Script started")
+        console(">>>Script started")
 
         # 生成上午随机时间，范围在基准时间的前后10分钟之间
         morning_time = get_random_time(morning_base, (-2, 2), 59)
         log(f"Morning time scheduled at {morning_time}")
-        print(f"Morning time scheduled at {morning_time}")
+        console(f"Morning time scheduled at {morning_time}")
 
         # 生成下午随机时间，范围在基准时间的前后10分钟之间
         evening_time = get_random_time(evening_base, (-2, 2), None)
         log(f"Evening time scheduled at {evening_time}")
-        print(f"Evening time scheduled at {evening_time}")
+        console(f"Evening time scheduled at {evening_time}")
 
         if USEDELAYTIME:
             if now < morning_time:
@@ -392,24 +440,24 @@ def main(morning_base, evening_base, run_now=False):
 
     # 优先尝试 WiFi 连接
     log("尝试通过 WiFi 连接设备...")
-    print(">>>尝试通过 WiFi 连接设备...")
+    console(">>>尝试通过 WiFi 连接设备...")
     for attempt in range(5):  # 尝试 WiFi 连接最多5次
         wifi_device_id = test_wifi_connection()
         if wifi_device_id:
             log(f"使用 WiFi 连接执行打卡流程，设备ID: {wifi_device_id}")
-            print(f">>>使用 WiFi 连接执行打卡流程，设备ID: {wifi_device_id}")
+            console(f">>>使用 WiFi 连接执行打卡流程，设备ID: {wifi_device_id}")
             if perform_clock_in(wifi_device_id):
                 log("Script finished successfully via WiFi")
-                print(">>>Script finished successfully via WiFi")
+                console(">>>Script finished successfully via WiFi")
                 return
             break  # 如果连接成功但执行失败，不再重试
         else:
             log(f"WiFi 连接尝试 {attempt + 1}/5 失败，重试中...")
-            print(f">>>WiFi 连接尝试 {attempt + 1}/5 失败，重试中...")
+            console(f">>>WiFi 连接尝试 {attempt + 1}/5 失败，重试中...")
             
             # 清理动作
             log("执行清理操作")
-            print(">>>执行清理操作")
+            console(">>>执行清理操作")
             os.system(f"{ADB_PATH} disconnect")  # 断开所有连接
             os.system(f"{ADB_PATH} kill-server")  # 停止 ADB 服务
             os.system(f"{ADB_PATH} start-server")  # 重启 ADB 服务
@@ -417,22 +465,26 @@ def main(morning_base, evening_base, run_now=False):
     
     # 如果 WiFi 连接失败，尝试 USB 连接打卡
     log("WiFi 连接失败，尝试通过 USB 连接设备打卡...")
-    print(">>>WiFi 连接失败，尝试通过 USB 连接设备打卡...")
+    console(">>>WiFi 连接失败，尝试通过 USB 连接设备打卡...")
     usb_device_id = test_usb_connection()
     if usb_device_id:
         log(f"使用 USB 连接执行打卡流程，设备ID: {usb_device_id}")
-        print(f">>>使用 USB 连接执行打卡流程，设备ID: {usb_device_id}")
+        console(f">>>使用 USB 连接执行打卡流程，设备ID: {usb_device_id}")
         if perform_clock_in(usb_device_id):
             log("Script finished successfully via USB")
-            print(">>>Script finished successfully via USB")
+            console(">>>Script finished successfully via USB")
             return
     
     # 如果所有连接方式都失败
     log("所有连接方式均失败")
-    print(">>>所有连接方式均失败")
+    console(">>>所有连接方式均失败")
     send_email_with_screenshot("", f"无法连接设备，WiFi({device_ip})和USB连接均失败")
 
 if __name__ == "__main__":
+    cleanup_old_artifacts()
+    log(
+        f"Cleanup completed: logs>{LOG_RETENTION_DAYS}d removed, screenshots>{SCREENSHOT_RETENTION_DAYS}d removed"
+    )
     parser = argparse.ArgumentParser(description='Run DingDing automation script with specified base times.')
     parser.add_argument('--morning', type=str, help='Base time for morning in HH:MM format')
     parser.add_argument('--evening', type=str, help='Base time for evening in HH:MM format')
