@@ -1,0 +1,4 @@
+# One date per line in YYYY-MM-DD format.
+# Example:
+# 2026-05-01
+2026-04-06

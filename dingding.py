@@ -12,6 +12,36 @@
 随机时间执行：在指定基准时间的前后一定范围内随机选择时间点执行任务。
 日志记录：记录每个步骤的详细信息到日志文件中。
 
+命令行说明
+直接运行，使用默认时间：
+python3 dingding.py
+
+指定上午和下午基准时间：
+python3 dingding.py --morning 08:10 --evening 17:40
+
+立即执行打卡，不等待随机时间：
+python3 dingding.py --now
+
+参数说明：
+--morning HH:MM  设置上午基准时间
+--evening HH:MM  设置下午基准时间
+--now            立即执行打卡流程
+
+免打卡日期清单：
+程序会读取同目录下的 skip_dates.txt。
+文件使用简单 txt 格式，一行一个日期，格式为 YYYY-MM-DD。
+命中的日期会直接跳过打卡，适合处理“工作日但实际上是节假日”的情况。
+
+skip_dates.txt 示例：
+2026-05-01
+2026-10-01
+
+跨平台说明：
+脚本兼容 macOS 和 Windows。
+ADB 路径优先读取环境变量 ADB_PATH；如果未设置，会自动查找系统 PATH 和常见安装目录。
+Tesseract 路径优先读取环境变量 TESSERACT_CMD；如果未设置，会自动查找系统 PATH 和常见安装目录。
+如需中文 OCR 数据目录，可通过环境变量 TESSDATA_PREFIX 指定。
+
 v1.0 20240516
 v1.1 加入了截屏确认发送邮件确认功能.还有防止程序反复被调用的功能
 lee chuan
@@ -22,13 +52,14 @@ import time
 import random
 import argparse
 import subprocess
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 import smtplib
 from email.message import EmailMessage
 import pytesseract
 from PIL import Image
-# import psutil  # 确保已安装 psutil 库: pip install psutil
+import psutil
 
 USEDELAYTIME = True
 # USEDELAYTIME = False
@@ -46,9 +77,6 @@ COORDINATES = [(433, 2206),(143,898), (560, 1400)] # for xiaomi 12 pro & 红米n
 # COORDINATES = [(531, 1700),(136,1022), (539, 1023)]  # for huawei
 COORDINATES2 =[(775,1888),(551,2083)]   # for kill dingding app manual
 # COORDINATES = [(544, 2268),(150,980)]
-
-# adb 命令的绝对路径
-ADB_PATH = "/opt/homebrew/bin/adb"
 
 # 设备连接信息
 DEVICE_IP = "10.0.0.156"
@@ -70,9 +98,30 @@ BASE_DIR = Path(__file__).resolve().parent
 LOG_FILE = BASE_DIR / "dingdingclicker.log"
 LEGACY_LOG_FILE = BASE_DIR / "dingdingpylog.log"
 SCREENSHOT_DIR = BASE_DIR / "screenshot"
+SKIP_DATES_FILE = BASE_DIR / "skip_dates.txt"
 LOG_RETENTION_DAYS = 30
 SCREENSHOT_RETENTION_DAYS = 14
 LOG_MAX_BYTES = 5 * 1024 * 1024
+ADB_CANDIDATE_PATHS = [
+    Path("/opt/homebrew/bin/adb"),
+    Path("/usr/local/bin/adb"),
+    Path("C:/platform-tools/adb.exe"),
+    Path("C:/Android/platform-tools/adb.exe"),
+    Path.home() / "AppData/Local/Android/Sdk/platform-tools/adb.exe",
+]
+TESSERACT_CANDIDATE_PATHS = [
+    Path("/opt/homebrew/bin/tesseract"),
+    Path("/usr/local/bin/tesseract"),
+    Path("C:/Program Files/Tesseract-OCR/tesseract.exe"),
+    Path("C:/Program Files (x86)/Tesseract-OCR/tesseract.exe"),
+]
+TESSDATA_CANDIDATE_PATHS = [
+    Path("/opt/homebrew/share/tessdata"),
+    Path("/usr/local/share/tessdata"),
+    Path("C:/Program Files/Tesseract-OCR/tessdata"),
+    Path("C:/Program Files (x86)/Tesseract-OCR/tessdata"),
+]
+ADB_PATH = None
 
 
 def append_log_line(message):
@@ -88,6 +137,88 @@ def log(message):
 def console(message):
     if sys.stdout and sys.stdout.isatty():
         print(message)
+
+
+def resolve_executable(env_var_name, command_name, candidate_paths):
+    env_path = os.environ.get(env_var_name)
+    if env_path:
+        path = Path(env_path).expanduser()
+        if path.exists():
+            return str(path)
+
+    found = shutil.which(command_name)
+    if found:
+        return found
+
+    for candidate in candidate_paths:
+        if candidate.exists():
+            return str(candidate)
+
+    return None
+
+
+def configure_platform_dependencies():
+    global ADB_PATH
+
+    ADB_PATH = resolve_executable("ADB_PATH", "adb", ADB_CANDIDATE_PATHS)
+    if not ADB_PATH:
+        raise FileNotFoundError(
+            "adb not found. Set ADB_PATH or add adb to PATH."
+        )
+
+    tesseract_path = resolve_executable(
+        "TESSERACT_CMD", "tesseract", TESSERACT_CANDIDATE_PATHS
+    )
+    if tesseract_path:
+        pytesseract.pytesseract.tesseract_cmd = tesseract_path
+
+    if not os.environ.get("TESSDATA_PREFIX"):
+        for candidate in TESSDATA_CANDIDATE_PATHS:
+            if candidate.exists():
+                os.environ["TESSDATA_PREFIX"] = str(candidate)
+                break
+
+
+def adb_command(*args, device_id=None):
+    if not ADB_PATH:
+        raise RuntimeError("ADB_PATH is not configured")
+
+    command = [ADB_PATH]
+    if device_id:
+        command.extend(["-s", device_id])
+    command.extend(args)
+    return command
+
+
+def run_adb(*args, device_id=None, capture_output=False):
+    return subprocess.run(
+        adb_command(*args, device_id=device_id),
+        capture_output=capture_output,
+        text=True,
+    )
+
+
+def load_skip_dates():
+    if not SKIP_DATES_FILE.exists():
+        SKIP_DATES_FILE.touch()
+        log(f"Created skip dates file: {SKIP_DATES_FILE}")
+        return set()
+
+    skip_dates = set()
+    with open(SKIP_DATES_FILE, "r", encoding="utf-8") as file:
+        for line_number, raw_line in enumerate(file, start=1):
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+
+            try:
+                skip_dates.add(datetime.strptime(line, "%Y-%m-%d").date())
+            except ValueError:
+                log(
+                    f"Invalid skip date format at line {line_number}: {line}. Expected YYYY-MM-DD"
+                )
+
+    return skip_dates
 
 
 def cleanup_old_artifacts():
@@ -130,32 +261,38 @@ def unlock_screen(device_id=None):
     log("Unlocking screen")
     console(">>>Unlocking screen")
     # 唤醒屏幕
-    device_option = f"-s {device_id} " if device_id else ""
-    result = os.system(f"{ADB_PATH} {device_option}shell input keyevent KEYCODE_WAKEUP")
-    log(f"Wakeup result: {result}")
+    result = run_adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", device_id=device_id)
+    log(f"Wakeup result: {result.returncode}")
     time.sleep(1)
     # 滑动解锁（从屏幕底部向上滑动）
-    result = os.system(f"{ADB_PATH} {device_option}shell input swipe 500 1500 500 500")
-    log(f"Swipe result: {result}")
+    result = run_adb("shell", "input", "swipe", "500", "1500", "500", "500", device_id=device_id)
+    log(f"Swipe result: {result.returncode}")
     time.sleep(3)
 
 # 启动钉钉应用
 def launch_dingding(device_id=None):
     log(f"Launching DingDing")
     console(">>>Launching DingDing")
-    device_option = f"-s {device_id} " if device_id else ""
-    result = os.system(f"{ADB_PATH} {device_option}shell monkey -p {DINGDING_PACKAGE} -c android.intent.category.LAUNCHER 1")
-    log(f"Launch result: {result}")
+    result = run_adb(
+        "shell",
+        "monkey",
+        "-p",
+        DINGDING_PACKAGE,
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "1",
+        device_id=device_id,
+    )
+    log(f"Launch result: {result.returncode}")
     time.sleep(10)  # 等待应用启动
 
 # 点击指定坐标
 def click_coordinates(cor1, device_id=None):
-    device_option = f"-s {device_id} " if device_id else ""
     for x, y in cor1:
         log(f"Clicking coordinates ({x}, {y})")
         console(f">>>Clicking coordinates ({x}, {y})")
-        result = os.system(f"{ADB_PATH} {device_option}shell input tap {x} {y}")
-        log(f"Click result: {result}")
+        result = run_adb("shell", "input", "tap", str(x), str(y), device_id=device_id)
+        log(f"Click result: {result.returncode}")
         time.sleep(15)  # 等待n秒以避免操作太快
 
 # 截图
@@ -164,18 +301,15 @@ def take_screenshot(device_id=None):
     screenshot_path = SCREENSHOT_DIR / f"screenshot_{timestamp}.png"
     log(f"Taking screenshot: {screenshot_path}")
     console(f">>>Taking screenshot: {screenshot_path}")
-    device_option = f"-s {device_id} " if device_id else ""
-    result = os.system(f"{ADB_PATH} {device_option}shell screencap -p /sdcard/screenshot.png")
-    log(f"Screencap result: {result}")
-    result = os.system(f"{ADB_PATH} {device_option}pull /sdcard/screenshot.png {screenshot_path}")
-    log(f"Pull result: {result}")
+    result = run_adb("shell", "screencap", "-p", "/sdcard/screenshot.png", device_id=device_id)
+    log(f"Screencap result: {result.returncode}")
+    result = run_adb("pull", "/sdcard/screenshot.png", str(screenshot_path), device_id=device_id)
+    log(f"Pull result: {result.returncode}")
     return str(screenshot_path)
 
 def check_success_in_screenshot(image_path):
     """检查截图中是否包含'打卡成功'字样"""
     try:
-        # Set TESSDATA_PREFIX to point to Homebrew's tessdata directory
-        os.environ['TESSDATA_PREFIX'] = '/opt/homebrew/share/tessdata'
         image = Image.open(image_path)
         text = pytesseract.image_to_string(image, lang='chi_sim')
         log(f"OCR识别结果: {text}")
@@ -223,19 +357,17 @@ def send_email_with_screenshot(screenshot_path, mailtext):
 def kill_dingding(device_id=None):
     log(f"Killing DingDing")
     console(">>>Killing DingDing")
-    device_option = f"-s {device_id} " if device_id else ""
-    result = os.system(f"{ADB_PATH} {device_option}shell am force-stop {DINGDING_PACKAGE}")
-    log(f"Kill result: {result}")
-    console(f">>>Killed result: {result}")
-    return result
+    result = run_adb("shell", "am", "force-stop", DINGDING_PACKAGE, device_id=device_id)
+    log(f"Kill result: {result.returncode}")
+    console(f">>>Killed result: {result.returncode}")
+    return result.returncode
 
 # 熄灭屏幕
 def turn_off_screen(device_id=None):
     log(f"Turning off screen at {datetime.now()}")
     console(">>>Turning off screen")
-    device_option = f"-s {device_id} " if device_id else ""
-    result = os.system(f"{ADB_PATH} {device_option}shell input keyevent KEYCODE_POWER")
-    log(f"Screen off result: {result}")
+    result = run_adb("shell", "input", "keyevent", "KEYCODE_POWER", device_id=device_id)
+    log(f"Screen off result: {result.returncode}")
 
 # 生成随机时间，确保不在指定时间点
 def get_random_time(base_time, minute_range, exclude_minute):
@@ -253,7 +385,7 @@ def test_usb_connection():
     console(">>>测试 USB 连接...")
     
     # 列出已连接的设备
-    result = subprocess.run([ADB_PATH, "devices"], capture_output=True, text=True)
+    result = run_adb("devices", capture_output=True)
     log(f"已连接设备列表:\n{result.stdout}")
     
     # 查找USB设备（非WiFi设备）
@@ -280,17 +412,17 @@ def test_wifi_connection():
     console(">>>测试 WiFi 连接...")
     
     # 断开所有连接
-    os.system(f"{ADB_PATH} disconnect")
+    run_adb("disconnect")
     
     # 尝试通过 WiFi 连接
-    result = subprocess.run([ADB_PATH, "connect", device_ip], capture_output=True, text=True)
+    result = run_adb("connect", device_ip, capture_output=True)
     log(f"WiFi 连接结果: {result.stdout}")
     console(f">>>WiFi 连接结果: {result.stdout}")
     
     if "connected to" in result.stdout or "already connected" in result.stdout:
         # 确认设备已连接
         time.sleep(1)  # 等待连接稳定
-        devices_result = subprocess.run([ADB_PATH, "devices"], capture_output=True, text=True)
+        devices_result = run_adb("devices", capture_output=True)
         if device_ip in devices_result.stdout:
             log(f"WiFi 连接成功！设备ID: {device_ip}")
             console(f">>>WiFi 连接成功！设备ID: {device_ip}")
@@ -305,7 +437,7 @@ def test_wifi_connection():
         
         # 检查是否有 USB 设备连接
         usb_device = None
-        devices_result = subprocess.run([ADB_PATH, "devices"], capture_output=True, text=True)
+        devices_result = run_adb("devices", capture_output=True)
         lines = devices_result.stdout.strip().split('\n')
         for line in lines[1:]:  # 跳过第一行标题
             if line and not device_ip in line and "device" in line:
@@ -315,7 +447,7 @@ def test_wifi_connection():
         if usb_device:
             log(f"发现 USB 设备: {usb_device}，正在启用 TCP/IP 模式...")
             console(f">>>发现 USB 设备: {usb_device}，正在启用 TCP/IP 模式...")
-            tcpip_result = subprocess.run([ADB_PATH, "-s", usb_device, "tcpip", "5555"], capture_output=True, text=True)
+            tcpip_result = run_adb("tcpip", "5555", device_id=usb_device, capture_output=True)
             log(f"TCP/IP 模式启用结果: {tcpip_result.stdout}")
             console(f">>>TCP/IP 模式启用结果: {tcpip_result.stdout}")
             time.sleep(2)  # 等待 TCP/IP 模式启用完成
@@ -323,13 +455,13 @@ def test_wifi_connection():
             # 再次尝试 WiFi 连接
             log("再次尝试 WiFi 连接...")
             console(">>>再次尝试 WiFi 连接...")
-            result = subprocess.run([ADB_PATH, "connect", device_ip], capture_output=True, text=True)
+            result = run_adb("connect", device_ip, capture_output=True)
             log(f"第二次 WiFi 连接结果: {result.stdout}")
             console(f">>>第二次 WiFi 连接结果: {result.stdout}")
             
             if "connected to" in result.stdout or "already connected" in result.stdout:
                 time.sleep(1)  # 等待连接稳定
-                devices_result = subprocess.run([ADB_PATH, "devices"], capture_output=True, text=True)
+                devices_result = run_adb("devices", capture_output=True)
                 if device_ip in devices_result.stdout:
                     log(f"补救成功！WiFi 连接成功！设备ID: {device_ip}")
                     console(f">>>补救成功！WiFi 连接成功！设备ID: {device_ip}")
@@ -407,6 +539,12 @@ def main(morning_base, evening_base, run_now=False):
         log("Script started with --now, running clock-in immediately")
         console(">>>Script started with --now, running clock-in immediately")
     else:
+        skip_dates = load_skip_dates()
+        if now.date() in skip_dates:
+            log(f"Today {now.strftime('%Y-%m-%d')} is in skip_dates.txt. Exiting.")
+            console(f">>>Today {now.strftime('%Y-%m-%d')} is in skip_dates.txt. Exiting.")
+            return
+
         # 检查是否为工作日（星期一到星期五）
         if now.weekday() >= 5 and useworkday:
             log("Today is not a weekday. Exiting.")
@@ -458,9 +596,9 @@ def main(morning_base, evening_base, run_now=False):
             # 清理动作
             log("执行清理操作")
             console(">>>执行清理操作")
-            os.system(f"{ADB_PATH} disconnect")  # 断开所有连接
-            os.system(f"{ADB_PATH} kill-server")  # 停止 ADB 服务
-            os.system(f"{ADB_PATH} start-server")  # 重启 ADB 服务
+            run_adb("disconnect")  # 断开所有连接
+            run_adb("kill-server")  # 停止 ADB 服务
+            run_adb("start-server")  # 重启 ADB 服务
             time.sleep(2)  # 等待2秒后重试
     
     # 如果 WiFi 连接失败，尝试 USB 连接打卡
@@ -481,6 +619,7 @@ def main(morning_base, evening_base, run_now=False):
     send_email_with_screenshot("", f"无法连接设备，WiFi({device_ip})和USB连接均失败")
 
 if __name__ == "__main__":
+    configure_platform_dependencies()
     cleanup_old_artifacts()
     log(
         f"Cleanup completed: logs>{LOG_RETENTION_DAYS}d removed, screenshots>{SCREENSHOT_RETENTION_DAYS}d removed"
