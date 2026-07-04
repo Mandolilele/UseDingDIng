@@ -62,7 +62,7 @@ from PIL import Image
 import psutil
 
 USEDELAYTIME = True
-# USEDELAYTIME = False
+USEDELAYTIME = False
 
 useworkday = True
 # useworkday = False
@@ -71,15 +71,23 @@ useworkday = True
 DINGDING_PACKAGE = "com.alibaba.android.rimet"
 
 # 需要点击的坐标,这个数据需要自己在手机工程模式下去找,比划一下就搞定了.
-COORDINATES = [(433, 2206),(143,898), (560, 1400)] # for xiaomi 12 pro & 红米note 7 pro
+COORDINATES = [(433, 2206),(143,898), (559, 1387)] # for xiaomi 12 pro & 红米note 7 pro
 # COORDINATES = [(433, 2206),(143,898)] # for xiaomi 12 pro & 红米note 7 pro
 # COORDINATES = [(544, 2268),(150,980)] # for hongmi note 7 pro, 不实际打卡，只是关闭应用
 # COORDINATES = [(531, 1700),(136,1022), (539, 1023)]  # for huawei
 COORDINATES2 =[(775,1888),(551,2083)]   # for kill dingding app manual
 # COORDINATES = [(544, 2268),(150,980)]
+RANDOM_CLICK_AREAS = {
+    (433, 2206): 10,
+    (143, 898): 10,
+    (559, 1387): 180,
+}
+CLICK_DELAY_SECONDS = 15
+CLICK_DELAY_JITTER_SECONDS = 0.5
 
 # 设备连接信息
 DEVICE_IP = "10.0.0.156"
+# DEVICE_IP = "10.0.0.168"
 # DEVICE_IP = "192.168.40.122"
 DEVICE_PORT = "5555"
 device_ip = f"{DEVICE_IP}:{DEVICE_PORT}"
@@ -286,14 +294,36 @@ def launch_dingding(device_id=None):
     log(f"Launch result: {result.returncode}")
     time.sleep(10)  # 等待应用启动
 
+# 生成圆形范围内的随机点击坐标
+def get_randomized_click_coordinate(x, y):
+    radius = RANDOM_CLICK_AREAS.get((x, y))
+    if not radius:
+        return x, y
+
+    offset_x = random.randint(-radius, radius)
+    max_offset_y = int((radius ** 2 - offset_x ** 2) ** 0.5)
+    offset_y = random.randint(-max_offset_y, max_offset_y)
+    return x + offset_x, y + offset_y
+
+
 # 点击指定坐标
 def click_coordinates(cor1, device_id=None):
     for x, y in cor1:
-        log(f"Clicking coordinates ({x}, {y})")
-        console(f">>>Clicking coordinates ({x}, {y})")
-        result = run_adb("shell", "input", "tap", str(x), str(y), device_id=device_id)
+        click_x, click_y = get_randomized_click_coordinate(x, y)
+        if (click_x, click_y) == (x, y):
+            log(f"Clicking coordinates ({x}, {y})")
+            console(f">>>Clicking coordinates ({x}, {y})")
+        else:
+            log(f"Clicking randomized coordinates ({click_x}, {click_y}) from ({x}, {y})")
+            console(f">>>Clicking randomized coordinates ({click_x}, {click_y}) from ({x}, {y})")
+        result = run_adb("shell", "input", "tap", str(click_x), str(click_y), device_id=device_id)
         log(f"Click result: {result.returncode}")
-        time.sleep(15)  # 等待n秒以避免操作太快
+        delay_seconds = random.uniform(
+            CLICK_DELAY_SECONDS - CLICK_DELAY_JITTER_SECONDS,
+            CLICK_DELAY_SECONDS + CLICK_DELAY_JITTER_SECONDS,
+        )
+        log(f"Waiting {delay_seconds:.2f} seconds after click")
+        time.sleep(delay_seconds)  # 等待n秒以避免操作太快
 
 # 截图
 def take_screenshot(device_id=None):
