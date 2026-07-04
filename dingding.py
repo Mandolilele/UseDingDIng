@@ -62,10 +62,10 @@ from PIL import Image
 import psutil
 
 USEDELAYTIME = True
-USEDELAYTIME = False
+# USEDELAYTIME = False
 
 useworkday = True
-# useworkday = False
+useworkday = False
 
 # 钉钉应用的包名
 DINGDING_PACKAGE = "com.alibaba.android.rimet"
