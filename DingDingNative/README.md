@@ -23,7 +23,18 @@ Requires Xcode command line tools (`/usr/bin/swiftc`). No Xcode project, no thir
 - Closing the settings window only hides it; the app keeps running and scheduling in the menu bar.
 - Quitting asks for confirmation, because automatic clock-in stops.
 
-Settings tabs: 概览 / 时间 / 流程 / 通知与邮件 / 历史 / 诊断.
+Settings tabs:
+
+| Tab | Contents |
+| --- | --- |
+| 概览 | today's state, planned times, `立即打卡` / `演练一次`, connection test, last result |
+| 时间 | morning/evening base time with ± jitter, workday mode, skip-date ranges, menu-bar options |
+| 流程 | device connection, tap steps (each can be disabled), retry count, success keywords, dry-run |
+| 通知 | notification wording, mail/SMTP settings, test mail |
+| 历史 | two-month calendar, last 30 days of records, detail with screenshot, CSV export |
+| 诊断 | environment checks, notification permission, start-at-login state, live log tail |
+
+The settings window opens at 704 × 660 and can be resized down to 640 × 560.
 
 ## Data
 
