@@ -17,7 +17,21 @@
 
 菜单栏常驻的原生应用，无 Dock 图标。
 
-### 构建与安装
+### 下载安装
+
+直接下载打包好的版本（macOS 13+，Apple Silicon）：
+
+**[DingDingNative 1.0.0](https://github.com/Mandolilele/UseDingDIng/releases/latest)** → 下载 `DingDingNative-1.0.0-macos-arm64.zip`，解压后拖到 `~/Applications`。
+
+首次打开会被 Gatekeeper 拦截（未做 Apple 公证），右键点 App →「打开」即可，或执行：
+
+```bash
+xattr -dr com.apple.quarantine ~/Applications/DingDingNative.app
+```
+
+发行说明见 [RELEASE_NOTES.md](DingDingNative/RELEASE_NOTES.md)。
+
+### 从源码构建
 
 ```bash
 cd DingDingNative

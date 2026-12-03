@@ -5,6 +5,20 @@ Menu-bar DingTalk clock-in app for macOS, written in Swift/SwiftUI.
 It is an independent implementation. It does **not** import or spawn `dingding.py`, and it does not read or modify the old
 `config.json` at runtime (the legacy values are copied once on first launch).
 
+## Download
+
+Prebuilt binary (macOS 13+, Apple Silicon):
+[Releases](https://github.com/Mandolilele/UseDingDIng/releases/latest) →
+`DingDingNative-1.0.0-macos-arm64.zip`.
+
+The build is ad-hoc signed, not notarized. First launch is blocked by Gatekeeper — right-click the app → Open, or run:
+
+```bash
+xattr -dr com.apple.quarantine ~/Applications/DingDingNative.app
+```
+
+See [RELEASE_NOTES.md](RELEASE_NOTES.md) for details.
+
 ## Build
 
 ```bash
