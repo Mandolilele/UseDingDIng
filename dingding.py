@@ -48,12 +48,14 @@ lee chuan
 '''
 import os
 import sys
+import json
 import time
 import random
 import argparse
 import subprocess
 import shutil
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 import smtplib
 from email.message import EmailMessage
@@ -62,16 +64,15 @@ from PIL import Image
 import psutil
 
 USEDELAYTIME = True
-# USEDELAYTIME = False
 
 useworkday = True
-useworkday = False
+# useworkday = False
 
 # 钉钉应用的包名
 DINGDING_PACKAGE = "com.alibaba.android.rimet"
 
 # 需要点击的坐标,这个数据需要自己在手机工程模式下去找,比划一下就搞定了.
-COORDINATES = [(433, 2206),(143,898), (559, 1387)] # for xiaomi 12 pro & 红米note 7 pro
+COORDINATES = [(550, 2206),(143,898), (559, 1387)] # for xiaomi 12 pro & 红米note 7 pro
 # COORDINATES = [(433, 2206),(143,898)] # for xiaomi 12 pro & 红米note 7 pro
 # COORDINATES = [(544, 2268),(150,980)] # for hongmi note 7 pro, 不实际打卡，只是关闭应用
 # COORDINATES = [(531, 1700),(136,1022), (539, 1023)]  # for huawei
@@ -130,11 +131,74 @@ TESSDATA_CANDIDATE_PATHS = [
     Path("C:/Program Files (x86)/Tesseract-OCR/tessdata"),
 ]
 ADB_PATH = None
+DEFAULT_TIMEZONE = "Asia/Shanghai"
+TIMEZONE = ZoneInfo(DEFAULT_TIMEZONE)
+CONFIG_FILE = BASE_DIR / "config.json"
+
+DEFAULT_CONFIG = {
+    "morning_time": "08:10",
+    "evening_time": "17:40",
+    "morning_jitter_minutes": 5,
+    "evening_jitter_minutes": 5,
+    "device_ip": DEVICE_IP,
+    "device_port": DEVICE_PORT,
+    "timezone": DEFAULT_TIMEZONE,
+    "use_workday": useworkday,
+    "smtp_server": SMTP_SERVER,
+    "smtp_port": SMTP_PORT,
+    "smtp_username": SMTP_USERNAME,
+    "smtp_password": SMTP_PASSWORD,
+    "email_from": EMAIL_FROM,
+    "email_to": EMAIL_TO,
+}
+
+
+def load_config():
+    """从 config.json 加载配置，覆盖模块级常量。文件不存在或损坏时回退到默认值。"""
+    cfg = dict(DEFAULT_CONFIG)
+    if CONFIG_FILE.exists():
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                cfg.update(json.load(f))
+        except (json.JSONDecodeError, OSError) as e:
+            print(f"[dingding] config.json 读取失败，使用默认值: {e}")
+    # 应用配置到模块级常量
+    global DEVICE_IP, DEVICE_PORT, device_ip
+    global SMTP_SERVER, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD
+    global EMAIL_FROM, EMAIL_TO
+    global useworkday, TIMEZONE, DEFAULT_TIMEZONE
+    DEVICE_IP = cfg["device_ip"]
+    DEVICE_PORT = cfg["device_port"]
+    device_ip = f"{DEVICE_IP}:{DEVICE_PORT}"
+    SMTP_SERVER = cfg["smtp_server"]
+    SMTP_PORT = cfg["smtp_port"]
+    SMTP_USERNAME = cfg["smtp_username"]
+    SMTP_PASSWORD = cfg["smtp_password"]
+    EMAIL_FROM = cfg["email_from"]
+    EMAIL_TO = cfg["email_to"]
+    useworkday = cfg["use_workday"]
+    DEFAULT_TIMEZONE = cfg["timezone"]
+    TIMEZONE = ZoneInfo(DEFAULT_TIMEZONE)
+    return cfg
+
+
+def save_config(cfg):
+    """保存配置到 config.json，字段缺失时用默认值补齐。"""
+    merged = dict(DEFAULT_CONFIG)
+    merged.update(cfg)
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(merged, f, ensure_ascii=False, indent=2)
+    return merged
+
+
+def current_time():
+    """返回指定时区的当前时间，默认使用北京时间。"""
+    return datetime.now(TIMEZONE)
 
 
 def append_log_line(message):
     with open(LOG_FILE, "a", encoding="utf-8") as log_file:
-        log_file.write(f"{datetime.now().isoformat(sep=' ', timespec='seconds')}: {message}\n")
+        log_file.write(f"{current_time().isoformat(sep=' ', timespec='seconds')}: {message}\n")
 
 
 # 日志记录函数
@@ -243,7 +307,7 @@ def cleanup_old_artifacts():
         LEGACY_LOG_FILE.unlink()
 
     if LOG_FILE.exists() and LOG_FILE.stat().st_size > LOG_MAX_BYTES:
-        archive_name = f"{LOG_FILE.stem}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{LOG_FILE.suffix}"
+        archive_name = f"{LOG_FILE.stem}_{current_time().strftime('%Y%m%d_%H%M%S')}{LOG_FILE.suffix}"
         LOG_FILE.rename(LOG_FILE.with_name(archive_name))
 
     cutoff = time.time() - LOG_RETENTION_DAYS * 86400
@@ -327,7 +391,7 @@ def click_coordinates(cor1, device_id=None):
 
 # 截图
 def take_screenshot(device_id=None):
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    timestamp = current_time().strftime('%Y%m%d_%H%M%S')
     screenshot_path = SCREENSHOT_DIR / f"screenshot_{timestamp}.png"
     log(f"Taking screenshot: {screenshot_path}")
     console(f">>>Taking screenshot: {screenshot_path}")
@@ -394,7 +458,7 @@ def kill_dingding(device_id=None):
 
 # 熄灭屏幕
 def turn_off_screen(device_id=None):
-    log(f"Turning off screen at {datetime.now()}")
+    log(f"Turning off screen at {current_time()}")
     console(">>>Turning off screen")
     result = run_adb("shell", "input", "keyevent", "KEYCODE_POWER", device_id=device_id)
     log(f"Screen off result: {result.returncode}")
@@ -530,7 +594,7 @@ def perform_clock_in(device_id=None):
     max_retries = 3
     for retry in range(max_retries):
         if check_success_in_screenshot(screenshot_path):
-            mailtext = f"打卡成功 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+            mailtext = f"打卡成功 - {current_time().strftime('%Y-%m-%d %H:%M:%S')}"
             log("打卡成功确认")
             console(">>>打卡成功确认")
             break
@@ -549,7 +613,7 @@ def perform_clock_in(device_id=None):
                 screenshot_path = take_screenshot(device_id)  # 更新截图路径
 
     if retry == max_retries - 1:  # 所有重试都失败
-        mailtext = f"打卡失败 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+        mailtext = f"打卡失败 - {current_time().strftime('%Y-%m-%d %H:%M:%S')}"
     kill_dingding_result = kill_dingding(device_id)
     time.sleep(2)
     # click_coordinates(COORDINATES2, device_id) #用手动方式关闭钉钉
@@ -563,7 +627,7 @@ def perform_clock_in(device_id=None):
 
 # 主函数
 def main(morning_base, evening_base, run_now=False):
-    now = datetime.now()
+    now = current_time()
 
     if run_now:
         log("Script started with --now, running clock-in immediately")
@@ -602,8 +666,9 @@ def main(morning_base, evening_base, run_now=False):
                 log(f"Waiting until {evening_time}")
                 time.sleep((evening_time - now).total_seconds())
             else:
-                log("Current time is outside scheduled range")
-                # return
+                log("Current time is outside scheduled range, exiting without clock-in")
+                console(">>>Current time is outside scheduled range, exiting without clock-in")
+                return
 
 
     # 优先尝试 WiFi 连接
@@ -649,28 +714,43 @@ def main(morning_base, evening_base, run_now=False):
     send_email_with_screenshot("", f"无法连接设备，WiFi({device_ip})和USB连接均失败")
 
 if __name__ == "__main__":
-    configure_platform_dependencies()
-    cleanup_old_artifacts()
-    log(
-        f"Cleanup completed: logs>{LOG_RETENTION_DAYS}d removed, screenshots>{SCREENSHOT_RETENTION_DAYS}d removed"
-    )
     parser = argparse.ArgumentParser(description='Run DingDing automation script with specified base times.')
     parser.add_argument('--morning', type=str, help='Base time for morning in HH:MM format')
     parser.add_argument('--evening', type=str, help='Base time for evening in HH:MM format')
     parser.add_argument('--now', action='store_true', help='Run clock-in immediately')
+    parser.add_argument(
+        '--timezone',
+        default=None,
+        help=f'IANA timezone name (default: use config.json or {DEFAULT_TIMEZONE})',
+    )
     args = parser.parse_args()
 
-    # 设置默认基准时间
-    if args.morning:
-        morning_base = datetime.strptime(args.morning, '%H:%M').replace(year=datetime.now().year, month=datetime.now().month, day=datetime.now().day)
-    else:
-        # 默认上午基准时间为 08:30
-        morning_base = datetime.now().replace(hour=8, minute=10, second=0, microsecond=0)
+    cfg = load_config()
 
-    if args.evening:
-        evening_base = datetime.strptime(args.evening, '%H:%M').replace(year=datetime.now().year, month=datetime.now().month, day=datetime.now().day)
-    else:
-        # 默认下午基准时间为 17:45
-        evening_base = datetime.now().replace(hour=17, minute=40, second=0, microsecond=0)
+    if args.timezone:
+        try:
+            TIMEZONE = ZoneInfo(args.timezone)
+            DEFAULT_TIMEZONE = args.timezone
+        except (ZoneInfoNotFoundError, ValueError):
+            parser.error(f"Unknown timezone: {args.timezone}")
+
+    configure_platform_dependencies()
+    cleanup_old_artifacts()
+    log(f"Using timezone: {TIMEZONE.key}")
+    log(
+        f"Cleanup completed: logs>{LOG_RETENTION_DAYS}d removed, screenshots>{SCREENSHOT_RETENTION_DAYS}d removed"
+    )
+
+    now = current_time()
+
+    # 设置基准时间：优先命令行 > config.json > 默认值
+    morning_str = args.morning or cfg["morning_time"]
+    evening_str = args.evening or cfg["evening_time"]
+
+    morning_time = datetime.strptime(morning_str, '%H:%M')
+    morning_base = now.replace(hour=morning_time.hour, minute=morning_time.minute, second=0, microsecond=0)
+
+    evening_time = datetime.strptime(evening_str, '%H:%M')
+    evening_base = now.replace(hour=evening_time.hour, minute=evening_time.minute, second=0, microsecond=0)
 
     main(morning_base, evening_base, run_now=args.now)

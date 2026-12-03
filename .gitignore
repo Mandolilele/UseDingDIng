@@ -2,6 +2,7 @@ screenshot/
 .DS_Store
 *.log
 计划表.md
+config.json
 
 # Python
 __pycache__/
@@ -9,9 +10,7 @@ __pycache__/
 *$py.class
 *.so
 .Python
-build/
 develop-eggs/
-dist/
 downloads/
 eggs/
 .eggs/
@@ -74,4 +73,9 @@ htmlcov/
 .mypy_cache/
 .dmypy.json
 dmypy.json
-__pycache__/dingding.cpython-311.pyc
+
+# PyInstaller
+build/
+dist/
+*.spec
+*.app
